@@ -42,8 +42,31 @@ describe('an uploaded file stays in the browser', () => {
       expect(url).not.toContain(secret);
       expect(stored).not.toContain(secret);
     }
-    // The settings still travel: the file name the upload set is in the link.
-    expect(url).toContain('clients');
+    // Neither does the file's name.
+    expect(url).not.toContain('clients');
+    expect(stored).not.toContain('clients');
+  });
+
+  it('keeps the uploaded file name out of the URL, storage and history state until the user types a name', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await upload(user, 'salaries-jane-doe.csv');
+    expect(screen.getByRole('button', { name: 'Download salaries-jane-doe.xlsx' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Download salaries-jane-doe.xlsx' }));
+    await waitFor(() => expect(blobs).toHaveLength(1));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]')).toHaveLength(1));
+    await settle();
+
+    const everywhere = () => [decodedUrl(), storageDump(), JSON.stringify({ ...sessionStorage }), JSON.stringify(window.history.state ?? null)].join('\n');
+    expect(everywhere()).not.toMatch(/jane|salaries/i);
+
+    // A name the user types is a setting again and may be shared.
+    const name = screen.getByLabelText('File name');
+    await user.clear(name);
+    await user.type(name, 'q3-report');
+    await settle();
+    expect(decodedUrl()).toContain('q3-report');
+    expect(everywhere()).not.toMatch(/jane|salaries/i);
   });
 
   it('keeps edited data out of the link too, and says the link holds the settings only', async () => {

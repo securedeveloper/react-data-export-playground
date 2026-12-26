@@ -76,6 +76,22 @@ describe('export status', () => {
   });
 });
 
+describe('export status, same data', () => {
+  it('resets the status and the file size when the example picked uses the data already loaded', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: 'Download sales.xlsx' }));
+    await waitFor(() => expect(blobs).toHaveLength(1));
+    expect(await screen.findByText(/Saved sales\.xlsx/)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /Sales report/ }));
+    expect(screen.queryByText(/Saved sales\.xlsx/)).toBeNull();
+    const metrics = within(screen.getByLabelText('Performance'));
+    expect(metrics.getByText('File size').nextElementSibling!.textContent).toBe('–');
+    expect(metrics.getByText('Last export').nextElementSibling!.textContent).toBe('–');
+  });
+});
+
 describe('code panel', () => {
   it('puts "Copy code" in a bar above the code instead of over it', () => {
     render(<App />);

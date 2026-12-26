@@ -19,6 +19,11 @@ export interface DatasetState {
   options: DatasetEditorOptions;
   /** Which sample the text came from, or '' after an upload or an edit. */
   sample: string;
+  /**
+   * The file and sheet name an upload set from the file's name. While the options still hold
+   * them they stay out of links and the history, like the data (a typed name goes in again).
+   */
+  fileNames?: { filename: string; sheetName: string } | undefined;
 }
 
 export interface ExportReport {
@@ -56,11 +61,14 @@ export function DatasetTab({
   const [status, setStatus] = useState<{ kind: 'idle' | 'busy' | 'done' | 'error'; message: string }>({ kind: 'idle', message: '' });
   const [last, setLast] = useState<LastRun>();
   // The status and the last run describe the data they were made from: new data clears them.
+  const resetRun = () => {
+    setStatus({ kind: 'idle', message: '' });
+    setLast(undefined);
+  };
   const [runText, setRunText] = useState(text);
   if (runText !== text) {
     setRunText(text);
-    setStatus({ kind: 'idle', message: '' });
-    setLast(undefined);
+    resetRun();
   }
   const [uploadError, setUploadError] = useState('');
   const hook = useExcelExport();
@@ -124,7 +132,9 @@ export function DatasetTab({
     try {
       const ds = fileToDataset(name, content);
       const base = name.replace(/\.[^.]+$/, '') || 'export';
-      onChange({ text: JSON.stringify(ds, null, 2), sample: '', options: { ...o, filename: base, sheetName: base.slice(0, 31).replace(/[\\/?*[\]:]/g, ' ').trim() || 'Sheet1' } });
+      const sheetName = base.slice(0, 31).replace(/[\\/?*[\]:]/g, ' ').trim() || 'Sheet1';
+      resetRun();
+      onChange({ text: JSON.stringify(ds, null, 2), sample: '', options: { ...o, filename: base, sheetName }, fileNames: { filename: base, sheetName } });
     } catch (e) {
       setUploadError(`${name}: ${describe(e)}`);
     }
@@ -143,7 +153,10 @@ export function DatasetTab({
                 <button
                   type="button"
                   className="h-full w-full rounded-lg border border-slate-200 p-2.5 text-left hover:border-emerald-600 hover:bg-emerald-50 dark:border-slate-800 dark:hover:bg-emerald-950"
-                  onClick={() => onChange({ text: sampleText(e.sample), sample: e.sample, options: { ...exampleOptions(e), api: o.api } })}
+                  onClick={() => {
+                    resetRun();
+                    onChange({ text: sampleText(e.sample), sample: e.sample, options: { ...exampleOptions(e), api: o.api } });
+                  }}
                 >
                   <span className="block text-sm font-semibold">{e.title}</span>
                   <span className="hint block">{e.description}</span>
@@ -159,7 +172,16 @@ export function DatasetTab({
           </h2>
           <Field label="Sample dataset">
             {(id) => (
-              <select id={id} name="sample" className="input" value={state.sample} onChange={(e) => onChange({ ...state, text: sampleText(e.target.value), sample: e.target.value })}>
+              <select
+                id={id}
+                name="sample"
+                className="input"
+                value={state.sample}
+                onChange={(e) => {
+                  resetRun();
+                  onChange({ ...state, text: sampleText(e.target.value), sample: e.target.value });
+                }}
+              >
                 {state.sample === '' ? <option value="">Your data</option> : null}
                 {SAMPLES.map((s) => (
                   <option key={s.id} value={s.id}>

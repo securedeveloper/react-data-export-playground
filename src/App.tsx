@@ -83,6 +83,19 @@ function changed<T extends object>(value: T, defaults: T): Partial<T> | undefine
   return Object.keys(out).length ? out : undefined;
 }
 
+/** The options with any file or sheet name an upload took from the file's name put back to the default. */
+function sharableOptions(ds: DatasetState): DatasetState['options'] {
+  const names = ds.fileNames;
+  if (!names) return ds.options;
+  const out = { ...ds.options };
+  if (out.filename === names.filename) out.filename = DEFAULT_OPTIONS.filename;
+  if (out.sheetName === names.sheetName) out.sheetName = DEFAULT_OPTIONS.sheetName;
+  return out;
+}
+
+/** True when the export file name is the one an upload took from the file's name. */
+const nameFromFile = (ds: DatasetState): boolean => !!ds.fileNames && ds.options.filename === ds.fileNames.filename;
+
 /**
  * What goes in the link (and the history) for the current tab: the settings only.
  * Data the user opened or typed stays in memory: the address bar reaches the server on reload.
@@ -93,7 +106,7 @@ function sharedState(tab: TabId, ds: DatasetState, table: TableEditorOptions): {
     const t = changed(table, DEFAULT_TABLE_OPTIONS);
     return { search: buildSearch(tab, t ? { t } : undefined), dataLeftOut: false };
   }
-  const o = changed(ds.options, DEFAULT_OPTIONS);
+  const o = changed(sharableOptions(ds), DEFAULT_OPTIONS);
   if (ds.sample) return { search: buildSearch(tab, o || ds.sample !== 'sales' ? { o, sm: ds.sample === 'sales' ? undefined : ds.sample } : undefined), dataLeftOut: false };
   return { search: buildSearch(tab, o ? { o } : undefined), dataLeftOut: true };
 }
@@ -154,13 +167,15 @@ export function App(): ReactElement {
 
   const onExported = useCallback(
     (r: ExportReport) => {
+      // A file name taken from an uploaded file is not stored either.
+      const filename = tab === 'dataset' && nameFromFile(ds) ? `your file${r.result.filename.slice(r.result.filename.lastIndexOf('.'))}` : r.result.filename;
       setHistory((h) => {
-        const next = addEntry(h, { tab, api: r.api, filename: r.result.filename, bytes: r.result.blob.size, rows: r.rows, ms: r.ms, search: share.search });
+        const next = addEntry(h, { tab, api: r.api, filename, bytes: r.result.blob.size, rows: r.rows, ms: r.ms, search: share.search });
         saveHistory(next);
         return next;
       });
     },
-    [tab, share.search],
+    [tab, share.search, ds],
   );
 
   const restore = (e: HistoryEntry) => {
