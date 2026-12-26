@@ -18,5 +18,7 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['test/**/*.test.{ts,tsx}'],
     setupFiles: ['test/setup.ts'],
+    // Process the real stylesheet for the test that exports the table in dark mode.
+    css: { include: [/index\.css/] },
   },
 });

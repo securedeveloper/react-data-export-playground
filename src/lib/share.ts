@@ -1,9 +1,8 @@
 // Shareable state: base64url-encoded JSON in the query string (?tab=…&s=…).
+// Links carry settings only. The data the user typed or opened never goes in them:
+// the address bar is sent to the server on reload and kept in the browser history.
 export type TabId = 'dataset' | 'table' | 'legacy';
 export const TAB_IDS: TabId[] = ['dataset', 'table', 'legacy'];
-
-/** Links longer than this leave the dataset out and keep only the options. */
-export const MAX_SHARE_CHARS = 6000;
 
 export function encodeState(value: unknown): string {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -33,6 +32,17 @@ export function readUrl(search: string): UrlState {
   const tab = params.get('tab');
   const s = params.get('s');
   return { tab: TAB_IDS.includes(tab as TabId) ? (tab as TabId) : 'dataset', state: s ? decodeState(s) : undefined };
+}
+
+/**
+ * The same query string without the dataset (`d`) that links made by earlier versions
+ * carried. Those links still open; this keeps the data from being stored again.
+ */
+export function withoutData(search: string): string {
+  const { tab, state } = readUrl(search);
+  if (!state || typeof state !== 'object' || !('d' in state)) return search;
+  const { d: _d, ...rest } = state as Record<string, unknown>;
+  return buildSearch(tab, Object.keys(rest).length ? rest : undefined);
 }
 
 export function buildSearch(tab: TabId, state: unknown): string {

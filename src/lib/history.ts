@@ -1,4 +1,7 @@
-// Recent exports, kept in localStorage. Each entry can restore the settings it was made with.
+// Recent exports, kept in localStorage. Each entry can restore the settings it was made with
+// (never the data: see share.ts).
+import { withoutData } from './share';
+
 export interface HistoryEntry {
   id: string;
   at: number;
@@ -24,6 +27,14 @@ export function loadHistory(storage: Pick<Storage, 'getItem'> | undefined = safe
   } catch {
     return [];
   }
+}
+
+/** Loads the history and removes any data that entries saved by earlier versions carried. */
+export function loadCleanHistory(storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = safeStorage()): HistoryEntry[] {
+  const entries = loadHistory(storage);
+  const clean = entries.map((e) => (typeof e.search === 'string' ? { ...e, search: withoutData(e.search) } : { ...e, search: '' }));
+  if (clean.some((e, i) => e.search !== entries[i]!.search)) saveHistory(clean, storage);
+  return clean;
 }
 
 export function saveHistory(entries: HistoryEntry[], storage: Pick<Storage, 'setItem'> | undefined = safeStorage()): void {

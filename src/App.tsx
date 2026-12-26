@@ -1,3 +1,4 @@
+import { VERSION as ENGINE_VERSION } from 'javascript-excel';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { version } from 'react-data-export';
 import { copyText } from './lib/clipboard';
@@ -5,10 +6,10 @@ import { HistoryPanel } from './components/HistoryPanel';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { DEFAULT_TABLE_OPTIONS, generateDatasetCode, generateTableCode, type TableEditorOptions } from './lib/codegen';
 import { parseDataset } from './lib/dataset';
-import { addEntry, loadHistory, safeStorage, saveHistory, type HistoryEntry } from './lib/history';
-import { DEFAULT_OPTIONS, normalizeOptions } from './lib/options';
+import { addEntry, loadCleanHistory, safeStorage, saveHistory, type HistoryEntry } from './lib/history';
+import { datasetFor, DEFAULT_OPTIONS, normalizeOptions } from './lib/options';
 import { SAMPLES, sampleText, type JsonDataset } from './lib/samples';
-import { buildSearch, MAX_SHARE_CHARS, readUrl, TAB_IDS, type TabId } from './lib/share';
+import { buildSearch, readUrl, TAB_IDS, type TabId } from './lib/share';
 import { DatasetTab, type DatasetState, type ExportReport } from './tabs/DatasetTab';
 import { TableTab } from './tabs/TableTab';
 
@@ -29,11 +30,28 @@ const LINKS = {
 
 type Theme = 'light' | 'dark';
 const THEME_KEY = 'rde-pg:theme';
+const DARK_QUERY = '(prefers-color-scheme: dark)';
+
+/** The theme the user picked, or null to follow the OS. */
+function savedTheme(): Theme | null {
+  try {
+    const t = safeStorage()?.getItem(THEME_KEY);
+    return t === 'light' || t === 'dark' ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function systemDark(): boolean {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') return window.matchMedia(DARK_QUERY).matches;
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+}
 
 interface Shared {
-  /** Dataset tab: options, plus the sample id or the dataset itself. */
+  /** Dataset tab: options, plus the sample id. */
   o?: unknown;
   sm?: string;
+  /** The dataset itself: only in links made by earlier versions. Read, never written. */
   d?: unknown;
   /** Table tab options. */
   t?: unknown;
@@ -65,21 +83,32 @@ function changed<T extends object>(value: T, defaults: T): Partial<T> | undefine
   return Object.keys(out).length ? out : undefined;
 }
 
-/** What goes in the link for the current tab. Large uploaded datasets are left out. */
-function sharedState(tab: TabId, ds: DatasetState, table: TableEditorOptions): { search: string; partial: boolean } {
-  if (tab === 'legacy') return { search: buildSearch(tab, undefined), partial: false };
+/** The options with any file or sheet name an upload took from the file's name put back to the default. */
+function sharableOptions(ds: DatasetState): DatasetState['options'] {
+  const names = ds.fileNames;
+  if (!names) return ds.options;
+  const out = { ...ds.options };
+  if (out.filename === names.filename) out.filename = DEFAULT_OPTIONS.filename;
+  if (out.sheetName === names.sheetName) out.sheetName = DEFAULT_OPTIONS.sheetName;
+  return out;
+}
+
+/** True when the export file name is the one an upload took from the file's name. */
+const nameFromFile = (ds: DatasetState): boolean => !!ds.fileNames && ds.options.filename === ds.fileNames.filename;
+
+/**
+ * What goes in the link (and the history) for the current tab: the settings only.
+ * Data the user opened or typed stays in memory: the address bar reaches the server on reload.
+ */
+function sharedState(tab: TabId, ds: DatasetState, table: TableEditorOptions): { search: string; dataLeftOut: boolean } {
+  if (tab === 'legacy') return { search: buildSearch(tab, undefined), dataLeftOut: false };
   if (tab === 'table') {
     const t = changed(table, DEFAULT_TABLE_OPTIONS);
-    return { search: buildSearch(tab, t ? { t } : undefined), partial: false };
+    return { search: buildSearch(tab, t ? { t } : undefined), dataLeftOut: false };
   }
-  const o = changed(ds.options, DEFAULT_OPTIONS);
-  if (ds.sample) return { search: buildSearch(tab, o || ds.sample !== 'sales' ? { o, sm: ds.sample === 'sales' ? undefined : ds.sample } : undefined), partial: false };
-  const parsed = parseDataset(ds.text);
-  if (parsed.ok) {
-    const full = buildSearch(tab, { o, d: parsed.dataset });
-    if (full.length <= MAX_SHARE_CHARS) return { search: full, partial: false };
-  }
-  return { search: buildSearch(tab, { o }), partial: true };
+  const o = changed(sharableOptions(ds), DEFAULT_OPTIONS);
+  if (ds.sample) return { search: buildSearch(tab, o || ds.sample !== 'sales' ? { o, sm: ds.sample === 'sales' ? undefined : ds.sample } : undefined), dataLeftOut: false };
+  return { search: buildSearch(tab, o ? { o } : undefined), dataLeftOut: true };
 }
 
 function isTyping(target: EventTarget | null): boolean {
@@ -93,8 +122,11 @@ export function App(): ReactElement {
   const [tab, setTab] = useState<TabId>(initial.tab);
   const [ds, setDs] = useState<DatasetState>(() => initialDataset(initial.state as Shared | undefined));
   const [table, setTable] = useState<TableEditorOptions>(() => initialTable(initial.state as Shared | undefined));
-  const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
-  const [theme, setTheme] = useState<Theme>(() => (typeof document !== 'undefined' && document.documentElement.classList.contains('dark') ? 'dark' : 'light'));
+  const [history, setHistory] = useState<HistoryEntry[]>(() => loadCleanHistory());
+  // The theme follows the OS until the user picks one; only a pick is saved.
+  const [picked, setPicked] = useState<Theme | null>(savedTheme);
+  const [osDark, setOsDark] = useState(systemDark);
+  const theme: Theme = picked ?? (osDark ? 'dark' : 'light');
   const [help, setHelp] = useState(false);
   const [announce, setAnnounce] = useState('');
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -113,22 +145,37 @@ export function App(): ReactElement {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     document.documentElement.style.colorScheme = theme;
-    try {
-      safeStorage()?.setItem(THEME_KEY, theme);
-    } catch {
-      // ignore
-    }
   }, [theme]);
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia(DARK_QUERY);
+    const on = (e: { matches: boolean }) => setOsDark(e.matches);
+    media.addEventListener('change', on);
+    return () => media.removeEventListener('change', on);
+  }, []);
+
+  const toggleTheme = () => {
+    const next: Theme = theme === 'dark' ? 'light' : 'dark';
+    setPicked(next);
+    try {
+      safeStorage()?.setItem(THEME_KEY, next);
+    } catch {
+      // Storage blocked: the pick lasts for this visit.
+    }
+  };
 
   const onExported = useCallback(
     (r: ExportReport) => {
+      // A file name taken from an uploaded file is not stored either.
+      const filename = tab === 'dataset' && nameFromFile(ds) ? `your file${r.result.filename.slice(r.result.filename.lastIndexOf('.'))}` : r.result.filename;
       setHistory((h) => {
-        const next = addEntry(h, { tab, api: r.api, filename: r.result.filename, bytes: r.result.blob.size, rows: r.rows, ms: r.ms, search: share.search });
+        const next = addEntry(h, { tab, api: r.api, filename, bytes: r.result.blob.size, rows: r.rows, ms: r.ms, search: share.search });
         saveHistory(next);
         return next;
       });
     },
-    [tab, share.search],
+    [tab, share.search, ds],
   );
 
   const restore = (e: HistoryEntry) => {
@@ -147,7 +194,7 @@ export function App(): ReactElement {
   const copyCode = async () => {
     const parsed = parseDataset(ds.text);
     const code =
-      tab === 'dataset' && parsed.ok ? generateDatasetCode(parsed.dataset as JsonDataset, ds.options, version).code : tab === 'table' ? generateTableCode(table, version).code : '';
+      tab === 'dataset' && parsed.ok ? generateDatasetCode(datasetFor(parsed.dataset as JsonDataset, ds.options), ds.options, version).code : tab === 'table' ? generateTableCode(table, version).code : '';
     if (code) setAnnounce((await copyText(code)) ? 'Code copied to the clipboard.' : 'Copying failed.');
   };
 
@@ -162,7 +209,7 @@ export function App(): ReactElement {
       if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || help) return;
       const k = e.key.toLowerCase();
       if (e.key === '?') setHelp(true);
-      else if (k === 't') setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+      else if (k === 't') toggleTheme();
       else if (k === 'c') void copyCode();
       else if (k === 'u') {
         if (tab !== 'dataset') setTab('dataset');
@@ -191,7 +238,10 @@ export function App(): ReactElement {
             </h1>
             <p className="hint">
               Export datasets and HTML tables to .xlsx and .csv in your browser. Nothing is uploaded.{' '}
-              <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[0.7rem] text-amber-900 dark:bg-amber-900 dark:text-amber-100">v{version}</span>
+              <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[0.7rem] text-amber-900 dark:bg-amber-900 dark:text-amber-100">v{version}</span>{' '}
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.7rem] text-slate-700 dark:bg-slate-800 dark:text-slate-200" title="The javascript-excel version this page runs">
+                javascript-excel {ENGINE_VERSION}
+              </span>
             </p>
           </div>
           <nav aria-label="Project links" className="flex flex-wrap items-center gap-2 text-sm">
@@ -210,7 +260,7 @@ export function App(): ReactElement {
             <button
               type="button"
               className="btn"
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               title="Toggle theme (T)"
             >
@@ -250,11 +300,19 @@ export function App(): ReactElement {
             ))}
           </div>
           <div className="flex items-center gap-2">
-            {share.partial ? <span className="hint">The dataset is too large for a link; it holds the options only.</span> : null}
+            {share.dataLeftOut ? <span className="hint">Your data is not included in the link: it holds the settings only.</span> : null}
             <button
               type="button"
               className="btn"
-              onClick={async () => setAnnounce((await copyText(location.origin + location.pathname + share.search)) ? 'Link copied to the clipboard.' : 'Copying failed.')}
+              onClick={async () =>
+                setAnnounce(
+                  (await copyText(location.origin + location.pathname + share.search))
+                    ? share.dataLeftOut
+                      ? 'Link copied to the clipboard, with the settings only. Your data is not included.'
+                      : 'Link copied to the clipboard.'
+                    : 'Copying failed.',
+                )
+              }
             >
               Copy link
             </button>
@@ -265,7 +323,7 @@ export function App(): ReactElement {
           {tab === 'dataset' ? (
             <DatasetTab state={ds} onChange={setDs} onExported={onExported} uploadRef={uploadRef} downloadRef={downloadRef} />
           ) : tab === 'table' ? (
-            <TableTab options={table} onChange={setTable} onExported={onExported} downloadRef={downloadRef} theme={theme} />
+            <TableTab options={table} onChange={setTable} onExported={onExported} downloadRef={downloadRef} />
           ) : (
             <Suspense fallback={<p className="hint">Loading…</p>}>
               <LegacyTab onExported={onExported} />
@@ -289,7 +347,7 @@ export function App(): ReactElement {
         <p>
           react-data-export {version} from npm, built on{' '}
           <a className="underline" href="https://github.com/securedeveloper/javascript-excel" target="_blank" rel="noreferrer">
-            javascript-excel
+            javascript-excel {ENGINE_VERSION}
           </a>
           . Everything runs in your browser: no uploads, analytics or cookies.{' '}
           <a className="underline" href={LINKS.source} target="_blank" rel="noreferrer">

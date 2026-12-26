@@ -20,14 +20,14 @@ export function TableTab({
   onChange,
   onExported,
   downloadRef,
-  theme,
 }: {
   options: TableEditorOptions;
   onChange: (next: TableEditorOptions) => void;
   onExported: (r: ExportReport) => void;
   downloadRef: RefObject<HTMLButtonElement | null>;
-  theme: string;
 }): ReactElement {
+  // The export reads an off-screen copy of the table that always has the light theme,
+  // so computed styles give dark text on light cells in the file whatever the page theme.
   const ref = useRef<HTMLTableElement>(null);
   const set = <K extends keyof TableEditorOptions>(k: K) => (v: TableEditorOptions[K]) => onChange({ ...t, [k]: v });
   const spec = useMemo(() => tableSpec(t), [t]);
@@ -37,8 +37,7 @@ export function TableTab({
   const [last, setLast] = useState<LastRun>();
   const file = outputName(t);
 
-  // Preview the sheet fromTable builds from the rendered <table>: the same call the export makes.
-  // With computed styles the colours depend on the theme, so it re-runs when the theme changes.
+  // Preview the sheet fromTable builds from the export copy of the table: the same call the export makes.
   useEffect(() => {
     const table = ref.current;
     if (!table) return;
@@ -53,7 +52,7 @@ export function TableTab({
       }
     });
     return () => cancelAnimationFrame(id);
-  }, [spec, theme]);
+  }, [spec]);
 
   const runTimed = async (api: string, start: () => Promise<ExportResult | undefined>) => {
     setStatus({ kind: 'busy', message: 'Exporting…' });
@@ -89,6 +88,9 @@ export function TableTab({
             <code>data-numfmt</code> give types and formats, rows with <code>data-export-ignore</code> or <code>hidden</code> are skipped, and links are kept.
           </p>
           <div className="overflow-x-auto" role="region" aria-label="The HTML table to export" tabIndex={0}>
+            <DemoTable />
+          </div>
+          <div className="export-light" aria-hidden="true" inert style={{ position: 'fixed', top: 0, left: '-10000px', width: '40rem' }}>
             <DemoTable tableRef={ref} />
           </div>
         </section>
@@ -110,7 +112,7 @@ export function TableTab({
             />
           </div>
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
-            <Check label="Computed styles" hint="Bold, colours and alignment from the page (they follow the theme)." checked={t.styles} onChange={set('styles')} />
+            <Check label="Computed styles" hint="Bold, colours and alignment from the table, always in the light theme so the file reads well in Excel." checked={t.styles} onChange={set('styles')} />
             <Check label="Freeze header rows" checked={t.freezeHeader} onChange={set('freezeHeader')} />
             <Check label="Autofilter" checked={t.autoFilter} onChange={set('autoFilter')} />
             <Check label="Auto column width" checked={t.autoWidth} onChange={set('autoWidth')} />

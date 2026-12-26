@@ -10,7 +10,7 @@ import { generateDatasetCode, MAX_INLINE_ROWS } from '../lib/codegen';
 import { fileToDataset, leafColumns, NUMBER_FORMATS, parseDataset, updateLeafColumn } from '../lib/dataset';
 import { describe, isAbort } from '../lib/errors';
 import { formatBytes, formatMs } from '../lib/history';
-import { exportSpec, HEADER_COLORS, HEADER_FILLS, outputName, sheetOptions, type CsvDelimiter, type DatasetEditorOptions } from '../lib/options';
+import { datasetFor, exportSpec, HEADER_COLORS, HEADER_FILLS, outputName, sheetOptions, type CsvDelimiter, type DatasetEditorOptions } from '../lib/options';
 import { previewOf } from '../lib/preview';
 import { EXAMPLES, exampleOptions, SAMPLES, sampleText, type JsonDataset } from '../lib/samples';
 
@@ -19,6 +19,11 @@ export interface DatasetState {
   options: DatasetEditorOptions;
   /** Which sample the text came from, or '' after an upload or an edit. */
   sample: string;
+  /**
+   * The file and sheet name an upload set from the file's name. While the options still hold
+   * them they stay out of links and the history, like the data (a typed name goes in again).
+   */
+  fileNames?: { filename: string; sheetName: string } | undefined;
 }
 
 export interface ExportReport {
@@ -55,6 +60,16 @@ export function DatasetTab({
   const set = <K extends keyof DatasetEditorOptions>(k: K) => (v: DatasetEditorOptions[K]) => onChange({ ...state, options: { ...o, [k]: v } });
   const [status, setStatus] = useState<{ kind: 'idle' | 'busy' | 'done' | 'error'; message: string }>({ kind: 'idle', message: '' });
   const [last, setLast] = useState<LastRun>();
+  // The status and the last run describe the data they were made from: new data clears them.
+  const resetRun = () => {
+    setStatus({ kind: 'idle', message: '' });
+    setLast(undefined);
+  };
+  const [runText, setRunText] = useState(text);
+  if (runText !== text) {
+    setRunText(text);
+    resetRun();
+  }
   const [uploadError, setUploadError] = useState('');
   const hook = useExcelExport();
   const ids = { text: useId(), help: useId() };
@@ -62,25 +77,28 @@ export function DatasetTab({
   const deferredText = useDeferredValue(text);
   const parsed = useMemo(() => parseDataset(deferredText), [deferredText]);
   const leaves = useMemo(() => (parsed.ok ? leafColumns(parsed.dataset) : []), [parsed]);
+  // What is exported: the editor's dataset, without column totals when "Totals row" is off.
+  const source = useMemo(() => (parsed.ok ? datasetFor(parsed.dataset, o) : undefined), [parsed, o]);
 
   // The preview runs the same fromDataset call the export makes, with the same options.
   const built = useMemo((): { sheet?: Sheet; warnings: ExcelWarning[]; error?: string; ms?: number } => {
-    if (!parsed.ok) return { warnings: [], error: parsed.message };
+    if (!parsed.ok || !source) return { warnings: [], error: parsed.ok ? undefined : parsed.message };
     const warnings: ExcelWarning[] = [];
     try {
       const t0 = performance.now();
-      const sheet = fromDataset(parsed.dataset, { ...sheetOptions(o), onWarning: (w) => warnings.push(w) });
+      const sheet = fromDataset(source, { ...sheetOptions(o), onWarning: (w) => warnings.push(w) });
       return { sheet, warnings, ms: performance.now() - t0 };
     } catch (e) {
       return { warnings, error: describe(e) };
     }
-  }, [parsed, o]);
+  }, [parsed, source, o]);
   const preview = useMemo(() => (built.sheet ? previewOf(built.sheet) : undefined), [built.sheet]);
 
-  const generated = useMemo(() => (parsed.ok ? generateDatasetCode(parsed.dataset as JsonDataset, o, version) : undefined), [parsed, o]);
+  const generated = useMemo(() => (source ? generateDatasetCode(source as JsonDataset, o, version) : undefined), [source, o]);
   const rows = parsed.ok ? parsed.dataset.data.length : 0;
   const ready = parsed.ok && !built.error;
-  const dataset = parsed.ok ? { ...parsed.dataset, ...sheetOptions(o) } : undefined;
+  const dataset = source ? { ...source, ...sheetOptions(o) } : undefined;
+  const empty = { columns: [], data: [] };
   const exp = exportSpec(o);
   const file = outputName(o);
 
@@ -114,7 +132,9 @@ export function DatasetTab({
     try {
       const ds = fileToDataset(name, content);
       const base = name.replace(/\.[^.]+$/, '') || 'export';
-      onChange({ text: JSON.stringify(ds, null, 2), sample: '', options: { ...o, filename: base, sheetName: base.slice(0, 31).replace(/[\\/?*[\]:]/g, ' ').trim() || 'Sheet1' } });
+      const sheetName = base.slice(0, 31).replace(/[\\/?*[\]:]/g, ' ').trim() || 'Sheet1';
+      resetRun();
+      onChange({ text: JSON.stringify(ds, null, 2), sample: '', options: { ...o, filename: base, sheetName }, fileNames: { filename: base, sheetName } });
     } catch (e) {
       setUploadError(`${name}: ${describe(e)}`);
     }
@@ -133,7 +153,10 @@ export function DatasetTab({
                 <button
                   type="button"
                   className="h-full w-full rounded-lg border border-slate-200 p-2.5 text-left hover:border-emerald-600 hover:bg-emerald-50 dark:border-slate-800 dark:hover:bg-emerald-950"
-                  onClick={() => onChange({ text: sampleText(e.sample), sample: e.sample, options: { ...exampleOptions(e), api: o.api } })}
+                  onClick={() => {
+                    resetRun();
+                    onChange({ text: sampleText(e.sample), sample: e.sample, options: { ...exampleOptions(e), api: o.api } });
+                  }}
                 >
                   <span className="block text-sm font-semibold">{e.title}</span>
                   <span className="hint block">{e.description}</span>
@@ -149,7 +172,16 @@ export function DatasetTab({
           </h2>
           <Field label="Sample dataset">
             {(id) => (
-              <select id={id} name="sample" className="input" value={state.sample} onChange={(e) => onChange({ ...state, text: sampleText(e.target.value), sample: e.target.value })}>
+              <select
+                id={id}
+                name="sample"
+                className="input"
+                value={state.sample}
+                onChange={(e) => {
+                  resetRun();
+                  onChange({ ...state, text: sampleText(e.target.value), sample: e.target.value });
+                }}
+              >
                 {state.sample === '' ? <option value="">Your data</option> : null}
                 {SAMPLES.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -301,7 +333,7 @@ export function DatasetTab({
               </ExcelExport>
             ) : o.api === 'hook' ? (
               <>
-                {button(() => void runTimed(API_NAME.hook, () => hook.exportDataset(parsed.ok ? parsed.dataset : { columns: [], data: [] }, { ...sheetOptions(o), ...exp })), hook.status === 'exporting')}
+                {button(() => void runTimed(API_NAME.hook, () => hook.exportDataset(source ?? empty, { ...sheetOptions(o), ...exp })), hook.status === 'exporting')}
                 {hook.status === 'exporting' ? (
                   <button type="button" className="btn" onClick={() => hook.abort()}>
                     Cancel
@@ -309,7 +341,7 @@ export function DatasetTab({
                 ) : null}
               </>
             ) : (
-              button(() => void runTimed(API_NAME.function, () => exportDataset(parsed.ok ? parsed.dataset : { columns: [], data: [] }, { ...sheetOptions(o), ...exp })), status.kind === 'busy')
+              button(() => void runTimed(API_NAME.function, () => exportDataset(source ?? empty, { ...sheetOptions(o), ...exp })), status.kind === 'busy')
             )}
             <span className="hint">
               via <code>{API_NAME[o.api]}</code>

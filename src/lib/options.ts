@@ -96,6 +96,21 @@ export function sheetSpec(o: DatasetEditorOptions): SheetSpec {
 
 export const bandedRowStyle = (_row: unknown, i: number): Style | undefined => (i % 2 === 1 ? BAND_STYLE : undefined);
 
+const withoutTotal = (columns: unknown[]): unknown[] =>
+  columns.map((c) => {
+    if (typeof c !== 'object' || c === null) return c;
+    const { total: _total, ...rest } = c as Record<string, unknown>;
+    return Array.isArray(rest.children) ? { ...rest, children: withoutTotal(rest.children) } : rest;
+  });
+
+/**
+ * The dataset as exported. A totals row comes from the columns' `total`, and the sheet's
+ * `totals` option only sets its label and style, so "Totals row" off removes `total`.
+ */
+export function datasetFor<T extends { columns?: readonly unknown[] | undefined }>(dataset: T, o: Pick<DatasetEditorOptions, 'totals'>): T {
+  return o.totals || !dataset.columns ? dataset : { ...dataset, columns: withoutTotal([...dataset.columns]) };
+}
+
 /** The DatasetOptions fromDataset / exportDataset receive. */
 export function sheetOptions(o: DatasetEditorOptions): DatasetOptions<unknown> {
   const { bandedRows, ...rest } = sheetSpec(o);
