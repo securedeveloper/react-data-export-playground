@@ -51,14 +51,13 @@ export function CodePanel({
         <code className="flex-1 overflow-x-auto text-xs whitespace-nowrap">{generated.install}</code>
         <CopyButton text={generated.install} />
       </div>
-      <div className="relative">
-        <div className="absolute top-2 right-2">
-          <CopyButton text={generated.code} label="Copy code" />
-        </div>
-        <pre className="max-h-[32rem] overflow-auto rounded-md bg-slate-900 p-3 pr-24 text-xs leading-relaxed text-slate-100 dark:bg-black" tabIndex={0} aria-label="Generated code">
-          <code>{generated.code}</code>
-        </pre>
+      {/* The button sits above the code, not over it, so it never hides a line on narrow screens. */}
+      <div className="mb-1 flex justify-end">
+        <CopyButton text={generated.code} label="Copy code" />
       </div>
+      <pre className="max-h-[32rem] overflow-auto rounded-md bg-slate-900 p-3 text-xs leading-relaxed text-slate-100 dark:bg-black" tabIndex={0} aria-label="Generated code">
+        <code>{generated.code}</code>
+      </pre>
       {note ? <p className="hint mt-2">{note}</p> : null}
     </section>
   );

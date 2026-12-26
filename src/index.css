@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 
-@custom-variant dark (&:where(.dark, .dark *));
+/* Dark mode, except inside .export-light: the off-screen copy the table export reads. */
+@custom-variant dark (&:where(.dark, .dark *):not(:where(.export-light, .export-light *)));
 
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -48,6 +49,10 @@
   .sheet thead th,
   .sheet tbody th {
     @apply bg-slate-100 text-xs font-normal text-slate-600 dark:bg-slate-800 dark:text-slate-300;
+  }
+  .export-light {
+    @apply bg-white text-slate-900;
+    color-scheme: light;
   }
   .demo th,
   .demo td {
